@@ -21,10 +21,12 @@ import org.jivesoftware.openfire.container.PluginManager;
 import org.jivesoftware.openfire.group.Group;
 import org.jivesoftware.openfire.group.GroupManager;
 import org.jivesoftware.openfire.user.UserManager;
+import org.jivesoftware.util.JiveGlobals;
 import org.jivesoftware.util.SystemProperty;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 import org.mockito.MockedStatic;
 import org.xmpp.component.ComponentManager;
 import org.xmpp.component.ComponentManagerFactory;
@@ -42,6 +44,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -158,6 +161,40 @@ public class BroadcastPluginTest
     }
 
     /**
+     * Verifies that a group administrator can send a broadcast when regular members cannot.
+     */
+    @Test
+    public void testAdminCanBroadcastWhenMembersAreNotAllowed() throws Exception
+    {
+        // Setup test fixture.
+        addGroupWithAdmin("staff", JOHN, JANE);
+        disallowGroupMembers();
+
+        // Execute system under test.
+        plugin.processPacket(createBroadcast(STAFF_BROADCAST));
+
+        // Verify result.
+        assertTrue(recipients.contains(JANE), "The member of the group should have received the broadcast that was sent by its administrator.");
+    }
+
+    /**
+     * Verifies that a regular group member cannot send a broadcast when members are not allowed to.
+     */
+    @Test
+    public void testMemberCannotBroadcastWhenMembersAreNotAllowed() throws Exception
+    {
+        // Setup test fixture.
+        addGroupWithAdmin("staff", JANE, JOHN);
+        disallowGroupMembers();
+
+        // Execute system under test.
+        plugin.processPacket(createBroadcast(STAFF_BROADCAST));
+
+        // Verify result.
+        assertEquals(Collections.singletonList(JOHN + "/desktop"), recipients, "Only an error, addressed to the sender, should have been sent.");
+    }
+
+    /**
      * Replaces the static methods of a class until the end of the test.
      */
     private <T> MockedStatic<T> mockStaticOf(final Class<T> type)
@@ -172,6 +209,15 @@ public class BroadcastPluginTest
      */
     private void addGroup(final String name, final String... members) throws Exception
     {
+        addGroupWithAdmin(name, null, members);
+    }
+
+    /**
+     * Adds a group with the provided administrator (which can be null) and members to the server.
+     */
+    private void addGroupWithAdmin(final String name, final String admin, final String... members) throws Exception
+    {
+        final Set<JID> admins = admin == null ? Collections.emptySet() : Collections.singleton(new JID(admin));
         final Set<JID> jids = new LinkedHashSet<>();
         for (final String member : members) {
             jids.add(new JID(member));
@@ -179,8 +225,19 @@ public class BroadcastPluginTest
         final Group group = mock(Group.class);
         when(group.getName()).thenReturn(name);
         when(group.getMembers()).thenReturn(jids);
-        when(group.isUser(any(JID.class))).thenAnswer(invocation -> jids.contains(invocation.<JID>getArgument(0)));
+        when(group.getAdmins()).thenReturn(admins);
+        when(group.isUser(any(JID.class))).thenAnswer(invocation -> jids.contains(invocation.<JID>getArgument(0)) || admins.contains(invocation.<JID>getArgument(0)));
         when(groupManager.getGroup(name)).thenReturn(group);
+    }
+
+    /**
+     * Configures the plugin to not allow regular group members to send broadcasts.
+     */
+    private void disallowGroupMembers()
+    {
+        final MockedStatic<JiveGlobals> properties = mockStatic(JiveGlobals.class, Answers.CALLS_REAL_METHODS);
+        staticMocks.add(properties);
+        properties.when(() -> JiveGlobals.getProperty("plugin.broadcast.groupMembersAllowed")).thenReturn("false");
     }
 
     /**
