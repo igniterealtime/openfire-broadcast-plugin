@@ -58,8 +58,9 @@ broadcast.jar file over the existing file.</p>
 
 <h2>Configuration</h2>
 
-The broadcast plugin is configured via Openfire system properties. These can
-be configured under Server/Server Manager/System Properties:
+The broadcast plugin can be configured in the admin console, under Server/Server Settings/Broadcast Settings.
+The settings are stored in Openfire system properties, which can also be changed under
+Server/Server Manager/System Properties:
 
 <ul>
     <li><tt>plugin.broadcast.serviceName</tt> -- the name of the broadcast service. If no value
@@ -77,7 +78,7 @@ be configured under Server/Server Manager/System Properties:
     anyone is allowed to broadcast messages to all users. Users should be specified by their
     bare JID (e.g. john@myserver.com)</li>
     <li><tt>plugin.broadcast.all2offline</tt> -- true to deliver broadcast messages sent
-    to all@[serviceName].[serverName] to online and offline users. When false or not
+    to all@[serviceName].[domainName] to online and offline users. When false or not
     set only online users get the messages as described below.</li>
     <li><tt>plugin.broadcast.messagePrefix</tt> -- Add a prefix for all broadcast
     messages. Set this to "(broadcast)" to prepend "(broadcast)&nbsp;".
@@ -86,8 +87,8 @@ be configured under Server/Server Manager/System Properties:
 
 <h2>Using the Plugin</h2>
 
-To send a broadcast message, send a message to all@[serviceName].[serverName] or
-[group]@[serviceName].[serverName]. For example, if your server is called foo and the
+To send a broadcast message, send a message to all@[serviceName].[domainName] or
+[group]@[serviceName].[domainName]. For example, if your server is called foo and the
 default service name is being used, a message to all@broadcast.foo would be broadcast to
 all users connected to the server. For the group staff, a message to staff@broadcast.foo would
 be sent to all users in the group staff that are currently online or offline.
