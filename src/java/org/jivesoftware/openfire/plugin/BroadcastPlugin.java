@@ -236,6 +236,11 @@ public class BroadcastPlugin implements Plugin, Component {
         if (packet instanceof Message) {
             // Respond to incoming messages
             Message message = (Message)packet;
+            // Ignore messages that do not have a body, or are representing an error.
+            if (message.getBody() == null || message.getBody().trim().isEmpty() || Message.Type.error.equals(message.getType()) || message.getError() != null) {
+                Log.debug("Ignoring message '{}' from '{}' to '{}': it is an error, or has no text.", message.getID(), message.getFrom(), message.getTo());
+                return;
+            }
             processMessage(message, targetAll, group, canProceed);
         }
         else if (packet instanceof Presence) {
