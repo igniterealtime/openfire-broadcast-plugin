@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2019-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,8 +21,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.StringTokenizer;
 
 import org.dom4j.Element;
 import org.jivesoftware.openfire.SessionManager;
@@ -35,8 +33,7 @@ import org.jivesoftware.openfire.group.GroupNotFoundException;
 import org.jivesoftware.openfire.user.User;
 import org.jivesoftware.openfire.user.UserManager;
 import org.jivesoftware.util.JiveGlobals;
-import org.jivesoftware.util.PropertyEventDispatcher;
-import org.jivesoftware.util.PropertyEventListener;
+import org.jivesoftware.util.SystemProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.component.Component;
@@ -59,18 +56,80 @@ import org.xmpp.packet.Presence;
  *
  * @author Matt Tucker
  */
-public class BroadcastPlugin implements Plugin, Component, PropertyEventListener {
+public class BroadcastPlugin implements Plugin, Component {
 
     private static final Logger Log = LoggerFactory.getLogger(BroadcastPlugin.class);
+
+    /**
+     * The name of the broadcast service. If no value is set, the default is "broadcast".
+     */
+    public final SystemProperty<String> SERVICE_NAME = SystemProperty.Builder.ofType(String.class)
+        .setKey("plugin.broadcast.serviceName")
+        .setPlugin("Broadcast")
+        .setDefaultValue("broadcast")
+        .setDynamic(true)
+        .addListener(this::changeServiceName)
+        .build();
+
+    /**
+     * Determines if any user can broadcast a message to a group. When false, only group members or administrators can
+     * broadcast messages to a group.
+     */
+    public final SystemProperty<Boolean> DISABLE_GROUP_PERMISSIONS = SystemProperty.Builder.ofType(Boolean.class)
+        .setKey("plugin.broadcast.disableGroupPermissions")
+        .setPlugin("Broadcast")
+        .setDefaultValue(false)
+        .setDynamic(true)
+        .build();
+
+    /**
+     * List of users allowed to broadcast messages to all connected users at once. When this property isn't set, anyone
+     * is allowed to broadcast messages to all users. Users should be specified by their bare JID (e.g. john@myserver.com).
+     */
+    public final SystemProperty<List<JID>> ALLOWED_USERS = SystemProperty.Builder.ofType(List.class)
+        .setKey("plugin.broadcast.allowedUsers")
+        .setPlugin("Broadcast")
+        .setDefaultValue(Collections.emptyList())
+        .setDynamic(true)
+        .buildList(JID.class);
+
+    /**
+     * Determines if all group members are allowed to send broadcast messages to groups they belong to. When false, only
+     * administrators can send broadcast messages to a group. Note that the property value of
+     * <tt>plugin.broadcast.disableGroupPermissions</tt> can effectively override this value by letting anyone send
+     * broadcast messages to groups.
+     */
+    public final SystemProperty<Boolean> GROUP_MEMBERS_ALLOWED = SystemProperty.Builder.ofType(Boolean.class)
+        .setKey("plugin.broadcast.groupMembersAllowed")
+        .setPlugin("Broadcast")
+        .setDefaultValue(true)
+        .setDynamic(true)
+        .build();
+
+    /**
+     * Deliver broadcast messages sent to all@[serviceName].[serverName] to online and offline users. When false, only
+     * online users get the broadcast messages.
+     */
+    public final SystemProperty<Boolean> ALL2OFFLINE = SystemProperty.Builder.ofType(Boolean.class)
+        .setKey("plugin.broadcast.all2offline")
+        .setPlugin("Broadcast")
+        .setDefaultValue(false)
+        .setDynamic(true)
+        .build();
+
+    /**
+     * Add a prefix for all broadcast messages. Set this to "(broadcast)" to prepend "(broadcast) ".
+     */
+    public final SystemProperty<String> MESSAGE_PREFIX = SystemProperty.Builder.ofType(String.class)
+        .setKey("plugin.broadcast.messagePrefix")
+        .setPlugin("Broadcast")
+        .setDefaultValue(null)
+        .setDynamic(true)
+        .build();
 
     private String serviceName;
     private SessionManager sessionManager;
     private GroupManager groupManager;
-    private List<JID> allowedUsers;
-    private boolean groupMembersAllowed;
-    private boolean disableGroupPermissions;
-    private boolean all2ofline;
-    private String messagePrefix;
     private ComponentManager componentManager;
     private PluginManager pluginManager;
     private UserManager userManager;
@@ -79,14 +138,13 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      * Constructs a new broadcast plugin.
      */
     public BroadcastPlugin() {
-        serviceName = JiveGlobals.getProperty("plugin.broadcast.serviceName", "broadcast");
-        disableGroupPermissions = JiveGlobals.getBooleanProperty(
-                "plugin.broadcast.disableGroupPermissions");
-        groupMembersAllowed = JiveGlobals.getBooleanProperty(
-                "plugin.broadcast.groupMembersAllowed", true);
-        allowedUsers = stringToList(JiveGlobals.getProperty("plugin.broadcast.allowedUsers", ""));
-        all2ofline = JiveGlobals.getBooleanProperty("plugin.broadcast.all2offline", false);
-        messagePrefix = JiveGlobals.getProperty("plugin.broadcast.messagePrefix", null);
+        // In older versions of the plugin, usernames, rather than bare JIDs where allowed. By switching to JIDs, these
+        // values will now be JIDs with only a domain-part. Let's convert those.
+        final List<JID> users = ALLOWED_USERS.getValue();
+        if (users != null) {
+            users.replaceAll((user) -> user.getNode() == null ? XMPPServer.getInstance().createJID(user.getDomain(), null) : user);
+            ALLOWED_USERS.setValue(users);
+        }
     }
 
     // Plugin Interface
@@ -100,16 +158,15 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
         // Register as a component.
         componentManager = ComponentManagerFactory.getComponentManager();
         try {
+            serviceName = SERVICE_NAME.getValue();
             componentManager.addComponent(serviceName, this);
         }
         catch (Exception e) {
             Log.error(e.getMessage(), e);
         }
-        PropertyEventDispatcher.addListener(this);
     }
 
     public void destroyPlugin() {
-        PropertyEventDispatcher.removeListener(this);
         // Unregister component.
         if (componentManager != null) {
             try {
@@ -124,7 +181,6 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
         pluginManager = null;
         sessionManager = null;
         groupManager = null;
-        allowedUsers.clear();
     }
 
     public void initialize(JID jid, ComponentManager componentManager) {
@@ -140,12 +196,12 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
 
     public String getName() {
         // Get the name from the plugin.xml file.
-        return pluginManager.getName(this);
+        return pluginManager.getMetadata(pluginManager.getCanonicalName(this)).getName();
     }
 
     public String getDescription() {
         // Get the description from the plugin.xml file.
-        return pluginManager.getDescription(this);
+        return pluginManager.getMetadata(pluginManager.getCanonicalName(this)).getDescription();
     }
 
     public void processPacket(Packet packet) {
@@ -157,7 +213,7 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
         if (targetAll) {
             // See if the user is allowed to send the packet.
             JID address = new JID(packet.getFrom().toBareJID());
-            if (allowedUsers.isEmpty() || allowedUsers.contains(address)) {
+            if (ALLOWED_USERS.getValue().isEmpty() || ALLOWED_USERS.getValue().contains(address)) {
                 canProceed = true;
             }
         }
@@ -167,8 +223,8 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
                     group = groupManager.getGroup(toNode);
                     boolean isGroupUser = group.isUser(packet.getFrom()) ||
                             group.isUser(new JID(packet.getFrom().toBareJID()));
-                    if (disableGroupPermissions || (groupMembersAllowed && isGroupUser) ||
-                            allowedUsers.contains(new JID(packet.getFrom().toBareJID()))) {
+                    if (DISABLE_GROUP_PERMISSIONS.getValue() || (GROUP_MEMBERS_ALLOWED.getValue() && isGroupUser) ||
+                        ALLOWED_USERS.getValue().contains(new JID(packet.getFrom().toBareJID()))) {
                         canProceed = true;
                     }
                 }
@@ -222,11 +278,11 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
                 return;
             }
 
-            if ( ( messagePrefix != null ) && ( message.getBody() != null ) ) {
-                message.setBody(messagePrefix + " " + message.getBody());
+            if ( ( MESSAGE_PREFIX.getValue() != null ) && ( message.getBody() != null ) ) {
+                message.setBody(MESSAGE_PREFIX.getValue() + " " + message.getBody());
             }
            
-            if (all2ofline==false) {
+            if (!ALL2OFFLINE.getValue()) {
                 // send to online users
                 sessionManager.broadcast(message);
             } else {
@@ -240,7 +296,7 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
                    try {
                       componentManager.sendPacket(this, newMessage);
                   } catch (Exception e) {
-                      Log.error(e.getMessage(), e);
+                       Log.error(e.getMessage(), e);
                   }
                 }
             }
@@ -269,8 +325,8 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
             else if (canProceed) {
                 // Broadcast message to group users. Users that are offline will get
                 // the message when they come back online
-               if ( ( messagePrefix != null ) && ( message.getBody() != null ) ) {
-                    message.setBody(messagePrefix + " " + message.getBody());
+               if ( ( MESSAGE_PREFIX.getValue() != null ) && ( message.getBody() != null ) ) {
+                    message.setBody(MESSAGE_PREFIX.getValue() + " " + message.getBody());
                 }
                 for (JID userJID : group.getMembers()) {
                     Message newMessage = message.createCopy();
@@ -399,7 +455,7 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
                 // Return the list of groups hosted by the service that can be used by the user
                 Collection<Group> groups;
                 JID address = new JID(iq.getFrom().toBareJID());
-                if (allowedUsers.contains(address)) {
+                if (ALLOWED_USERS.getValue().contains(address)) {
                     groups = groupManager.getGroups();
                 }
                 else {
@@ -416,7 +472,7 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
                         // Group name is not valid to be used as a JID
                     }
                 }
-                if (allowedUsers.isEmpty() || allowedUsers.contains(address)) {
+                if (ALLOWED_USERS.getValue().isEmpty() || ALLOWED_USERS.getValue().contains(address)) {
                     // Add the "all" group to the list
                     childElementCopy.addElement("item").addAttribute("jid",
                             "all@" + serviceName + "." + componentManager.getServerName());
@@ -441,18 +497,23 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      * Returns the service name of this component, which is "broadcast" by default.
      *
      * @return the service name of this component.
+     * @deprecated Replaced by {@link #SERVICE_NAME}
      */
-    public String getServiceName() {
-        return serviceName;
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
+    public String getServiceName()
+    {
+        return SERVICE_NAME.getValue();
     }
 
     /**
      * Sets the service name of this component, which is "broadcast" by default.
      *
      * @param serviceName the service name of this component.
+     * @deprecated Replaced by {@link #SERVICE_NAME}
      */
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
     public void setServiceName(String serviceName) {
-        JiveGlobals.setProperty("plugin.broadcast.serviceName", serviceName);
+        SERVICE_NAME.setValue(serviceName);
     }
 
     /**
@@ -462,9 +523,11 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      * to specific groups depending on the group settings.
      *
      * @return the users allowed to send broadcast messages.
+     * @deprecated Replaced by {@link #ALLOWED_USERS}
      */
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
     public Collection<JID> getGlobalAllowedUsers() {
-        return allowedUsers;
+        return ALLOWED_USERS.getValue();
     }
 
     /**
@@ -475,13 +538,24 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      *
      * @param allowedUsers collection of users allowed to send broadcast messages
      *      to all users.
+     * @deprecated Replaced by {@link #ALLOWED_USERS}
      */
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
     public void setGlobalAllowedUsers(Collection<String> allowedUsers) {
-        StringBuilder buf = new StringBuilder();
-        for (String jid : allowedUsers) {
-            buf.append(jid).append(",");
+        final List<JID> values = new ArrayList<>();
+        for (String user : allowedUsers) {
+            String value = user.trim();
+            if (!value.isEmpty()) {
+                // See if this is a full JID or just a username.
+                if (value.contains("@")) {
+                    values.add(new JID(value));
+                }
+                else {
+                    values.add(XMPPServer.getInstance().createJID(value, null));
+                }
+            }
         }
-        JiveGlobals.setProperty("plugin.broadcast.allowedUsers", buf.toString());
+        ALLOWED_USERS.setValue(values);
     }
 
     /**
@@ -490,9 +564,11 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      * a group.
      *
      * @return true if group permission checking is disabled.
+     * @deprecated Replaced by {@link #DISABLE_GROUP_PERMISSIONS}
      */
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
     public boolean isGroupPermissionsDisabled() {
-        return disableGroupPermissions;
+        return DISABLE_GROUP_PERMISSIONS.getValue();
     }
 
     /**
@@ -500,11 +576,11 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      * disabled, any user in the system can send a message to a group.
      *
      * @param disableGroupPermissions true if group permission checking should be disabled.
+     * @deprecated Replaced by {@link #DISABLE_GROUP_PERMISSIONS}
      */
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
     public void setGroupPermissionsDisabled(boolean disableGroupPermissions) {
-        this.disableGroupPermissions = disableGroupPermissions;
-        JiveGlobals.setProperty("plugin.broadcast.disableGroupPermissions",
-                Boolean.toString(disableGroupPermissions));
+        DISABLE_GROUP_PERMISSIONS.setValue(disableGroupPermissions);
     }
 
     /**
@@ -515,9 +591,11 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      *
      * @return true if group members are allowed to broadcast messages; otherwise only
      *      group admins are allowed.
+     * @deprecated Replaced by {@link #GROUP_MEMBERS_ALLOWED}
      */
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
     public boolean isGroupMembersAllowed() {
-        return groupMembersAllowed;
+        return GROUP_MEMBERS_ALLOWED.getValue();
     }
 
     /**
@@ -528,50 +606,11 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
      *
      * @param allowed true if group members are allowed to broadcast messages; otherwise only
      *      group admins are allowed.
+     * @deprecated Replaced by {@link #GROUP_MEMBERS_ALLOWED}
      */
+    @Deprecated() // Since 2.0.0, remove in 2.1.0 or later.
     public void setGroupMembersAllowed(boolean allowed) {
-        this.groupMembersAllowed = allowed;
-        JiveGlobals.setProperty("plugin.broadcast.groupMembersAllowed", Boolean.toString(allowed));
-    }
-
-    // PropertyEventListener Methods
-
-    public void propertySet(String property, Map<String, Object> params) {
-        if (property.equals("plugin.broadcast.groupMembersAllowed")) {
-            this.groupMembersAllowed = Boolean.parseBoolean((String)params.get("value"));
-        }
-        else if (property.equals("plugin.broadcast.disableGroupPermissions")) {
-            this.disableGroupPermissions = Boolean.parseBoolean((String)params.get("value"));
-        }
-        else if (property.equals("plugin.broadcast.allowedUsers")) {
-            this.allowedUsers = stringToList((String)params.get("value"));
-        }
-        else if (property.equals("plugin.broadcast.serviceName")) {
-            changeServiceName((String)params.get("value"));
-        }
-    }
-
-    public void propertyDeleted(String property, Map<String, Object> params) {
-        if (property.equals("plugin.broadcast.groupMembersAllowed")) {
-            this.groupMembersAllowed = true;
-        }
-        else if (property.equals("plugin.broadcast.disableGroupPermissions")) {
-            this.disableGroupPermissions = false;
-        }
-        else if (property.equals("plugin.broadcast.allowedUsers")) {
-            this.allowedUsers = Collections.emptyList();
-        }
-        else if (property.equals("plugin.broadcast.serviceName")) {
-            changeServiceName("broadcast");
-        }
-    }
-
-    public void xmlPropertySet(String property, Map<String, Object> params) {
-        // Ignore.
-    }
-
-    public void xmlPropertyDeleted(String property, Map<String, Object> params) {
-        // Ignore.
+        GROUP_MEMBERS_ALLOWED.setValue(allowed);
     }
 
     /**
@@ -601,29 +640,5 @@ public class BroadcastPlugin implements Plugin, Component, PropertyEventListener
             Log.error(e.getMessage(), e);
         }
         this.serviceName = serviceName;
-    }
-
-    /**
-     * Returns a comma-delimitted list of strings into a Collection of Strings.
-     *
-     * @param str the String.
-     * @return a list.
-     */
-    private List<JID> stringToList(String str) {
-        List<JID> values = new ArrayList<JID>();
-        StringTokenizer tokens = new StringTokenizer(str, ",");
-        while (tokens.hasMoreTokens()) {
-            String value = tokens.nextToken().trim();
-            if (!value.equals("")) {
-                // See if this is a full JID or just a username.
-                if (value.contains("@")) {
-                    values.add(new JID(value));
-                }
-                else {
-                    values.add(XMPPServer.getInstance().createJID(value, null));
-                }
-            }
-        }
-        return values;
     }
 }
