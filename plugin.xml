@@ -13,4 +13,15 @@
     <url>http://www.igniterealtime.org</url>
     <minServerVersion>5.0.0</minServerVersion>
     <minJavaVersion>17</minJavaVersion>
+
+    <adminconsole>
+        <tab id="tab-server">
+            <sidebar id="sidebar-server-settings">
+                <item  id="plugin-broadcast-config" name="${plugin.broadcast.config.sidebar.name}"
+                       url="broadcast-config.jsp"
+                       description="${plugin.broadcast.config.sidebar.desc}">
+                </item>
+            </sidebar>
+        </tab>
+    </adminconsole>
 </plugin>
