@@ -212,7 +212,7 @@ public class BroadcastPlugin implements Plugin, Component {
         boolean targetAll = "all".equals(toNode);
         if (targetAll) {
             // See if the user is allowed to send the packet.
-            JID address = new JID(packet.getFrom().toBareJID());
+            JID address = packet.getFrom().asBareJID();
             if (ALLOWED_USERS.getValue().isEmpty() || ALLOWED_USERS.getValue().contains(address)) {
                 canProceed = true;
             }
@@ -222,9 +222,10 @@ public class BroadcastPlugin implements Plugin, Component {
                 if (toNode != null) {
                     group = groupManager.getGroup(toNode);
                     boolean isGroupUser = group.isUser(packet.getFrom()) ||
-                            group.isUser(new JID(packet.getFrom().toBareJID()));
-                    if (DISABLE_GROUP_PERMISSIONS.getValue() || (GROUP_MEMBERS_ALLOWED.getValue() && isGroupUser) ||
-                        ALLOWED_USERS.getValue().contains(new JID(packet.getFrom().toBareJID()))) {
+                            group.isUser(packet.getFrom().asBareJID());
+                    boolean isGroupAdmin = group.getAdmins().contains(packet.getFrom().asBareJID());
+                    if (DISABLE_GROUP_PERMISSIONS.getValue() || (GROUP_MEMBERS_ALLOWED.getValue() && isGroupUser) || isGroupAdmin ||
+                        ALLOWED_USERS.getValue().contains(packet.getFrom().asBareJID())) {
                         canProceed = true;
                     }
                 }
@@ -459,7 +460,7 @@ public class BroadcastPlugin implements Plugin, Component {
             if (iq.getTo().getNode() == null) {
                 // Return the list of groups hosted by the service that can be used by the user
                 Collection<Group> groups;
-                JID address = new JID(iq.getFrom().toBareJID());
+                JID address = iq.getFrom().asBareJID();
                 if (ALLOWED_USERS.getValue().contains(address)) {
                     groups = groupManager.getGroups();
                 }
