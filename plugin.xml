@@ -11,6 +11,6 @@
     <version>${project.version}</version>
     <date>2026-12-26</date>
     <url>http://www.igniterealtime.org</url>
-    <minServerVersion>4.4.0</minServerVersion>
-    <minJavaVersion>1.8</minJavaVersion>
+    <minServerVersion>5.0.0</minServerVersion>
+    <minJavaVersion>17</minJavaVersion>
 </plugin>
